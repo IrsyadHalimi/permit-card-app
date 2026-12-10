@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { apiRequest, tokenStorage } from '../api/client';
+import { apiRequest, ssoGatewayLogin, ssoGatewayLogout, tokenStorage } from '../api/client';
 import { clearPersistedAppState } from '../hooks/usePersistedState';
 
 const AuthContext = createContext(null);
@@ -9,12 +9,8 @@ export function AuthProvider({ children }) {
   const [initializing, setInitializing] = useState(true);
 
   const loadMe = useCallback(async () => {
-    if (!tokenStorage.getAccess()) {
-      setUser(null);
-      setInitializing(false);
-      return;
-    }
     try {
+      // Industry-standard BFF SSO: checks HttpOnly cookie automatically via Gateway even when localStorage is empty
       const me = await apiRequest('/auth/me');
       setUser(me);
     } catch {
@@ -30,20 +26,34 @@ export function AuthProvider({ children }) {
   }, [loadMe]);
 
   const login = useCallback(async (email, password) => {
-    const tokens = await apiRequest('/auth/login', {
-      method: 'POST',
-      body: { email, password },
-      auth: false,
-    });
-    tokenStorage.setTokens(tokens.access_token, tokens.refresh_token);
-    const me = await apiRequest('/auth/me');
-    setUser(me);
-    return me;
+    try {
+      // Primary: Centralized OIDC RS256 + BFF HttpOnly Cookie SSO (zero tokens stored in localStorage)
+      await ssoGatewayLogin(email, password);
+      tokenStorage.clear();
+      const me = await apiRequest('/auth/me');
+      setUser(me);
+      return me;
+    } catch (err) {
+      // Fallback to local service login only when Identity Provider is unavailable (503/404)
+      if (err?.status === 503 || err?.status === 404) {
+        const tokens = await apiRequest('/auth/login', {
+          method: 'POST',
+          body: { email, password },
+          auth: false,
+        });
+        tokenStorage.setTokens(tokens.access_token, tokens.refresh_token);
+        const me = await apiRequest('/auth/me');
+        setUser(me);
+        return me;
+      }
+      throw err;
+    }
   }, []);
 
   const logout = useCallback(async () => {
     const refresh = tokenStorage.getRefresh();
     try {
+      await ssoGatewayLogout();
       if (refresh) {
         await apiRequest('/auth/logout', {
           method: 'POST',

@@ -130,6 +130,7 @@ export async function apiRequest(
   let res;
   try {
     res = await fetch(url, {
+      credentials: 'include',
       method,
       headers,
       body: isFormData ? body : body !== undefined ? JSON.stringify(body) : undefined,
@@ -163,7 +164,8 @@ export async function fetchAuthHtml(path) {
   const headers = {};
   const token = getAccessToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, {
+      credentials: 'include', headers });
   if (!res.ok) {
     const payload = await res.json().catch(() => null);
     throw new ApiError(extractErrorMessage(payload, res.status), res.status, payload);
@@ -177,7 +179,8 @@ export async function downloadFile(path, { params, filename = 'export.csv' } = {
   const token = getAccessToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, {
+      credentials: 'include', headers });
   if (!res.ok) {
     const payload = await res.json().catch(() => null);
     throw new ApiError(extractErrorMessage(payload, res.status), res.status, payload);
@@ -191,4 +194,40 @@ export async function downloadFile(path, { params, filename = 'export.csv' } = {
   a.click();
   a.remove();
   URL.revokeObjectURL(blobUrl);
+}
+
+
+export function getGatewayOrigin() {
+  try {
+    return new URL(API_BASE).origin;
+  } catch {
+    return 'http://localhost:8000';
+  }
+}
+
+export async function ssoGatewayLogin(email, password) {
+  const res = await fetch(`${getGatewayOrigin()}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const err = new Error(data?.detail || `SSO sign-in failed (HTTP ${res.status}).`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export async function ssoGatewayLogout() {
+  try {
+    await fetch(`${getGatewayOrigin()}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Ignore network errors during single logout
+  }
 }
