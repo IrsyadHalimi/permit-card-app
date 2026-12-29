@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
 import threading
 
+from app.models.events import EventInbox
+from app.db.session import engine
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -8,15 +10,17 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
-from app.services.event_subscriber import start_permit_event_subscriber
+from app.services.event_subscriber import start_permit_event_subscriber, start_permit_hire_consumer
 
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    EventInbox.__table__.create(bind=engine, checkfirst=True)  # inbox must exist in production too
     stop_evt = threading.Event()
     start_permit_event_subscriber(stop_evt)
+    start_permit_hire_consumer(stop_evt)
     try:
         yield
     finally:

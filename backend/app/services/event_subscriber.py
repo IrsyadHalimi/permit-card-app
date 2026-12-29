@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from app.core.event_bus import publish_event, start_event_subscriber
 from app.core.security import hash_password
 from app.db.session import SessionLocal
+from app.models.events import EventInbox
+from mining_events import StreamConsumer
 from app.models.cards import CardTemplate, PermitCard
 from app.models.masters import Department, Site
 from app.models.rbac import Role, User, UserRole
@@ -93,11 +95,6 @@ def _resolve_or_create_holder(
 
 def _handle_candidate_hired(db: Session, payload: Dict[str, Any]) -> None:
     app_num = payload.get("application_number") or payload.get("candidate_id") or "NEW-HIRE"
-    marker = f"[AUTO-PUBSUB:{app_num}]"
-
-    if db.query(PermitCard).filter(PermitCard.approval_notes.ilike(f"%{marker}%")).first():
-        log.info("Skipped duplicate Induction Mine Permit for %s", app_num)
-        return
 
     holder = _resolve_or_create_holder(
         db,
@@ -137,26 +134,13 @@ def _handle_candidate_hired(db: Session, payload: Dict[str, Any]) -> None:
         expiry_date=today + timedelta(days=365),
         status="PENDING_APPROVAL",
         approval_notes=(
-            f"{marker} Auto-created induction Mine Permit via Redis Pub/Sub from TalentFlow "
+            f"Auto-created induction Mine Permit via Redis Stream from TalentFlow "
             f"(Offer: {payload.get('offer_number') or '-'}, MPR: {payload.get('mpr_number') or '-'})."
         ),
     )
     db.add(card)
-    db.commit()
-    log.info("Auto-created Induction Mine Permit %s for %s", card.card_number, holder.full_name)
-
-    publish_event(
-        "permit.induction_card.queued",
-        source="permit-card-app",
-        payload={
-            "card_number": card.card_number,
-            "card_type": "MINE_PERMIT",
-            "holder_name": holder.full_name,
-            "employee_code": holder.employee_code,
-            "status": "PENDING_APPROVAL",
-            "trigger_ref": app_num,
-        },
-    )
+    db.flush()
+    log.info("Queued Induction Mine Permit %s for %s", card.card_number, holder.full_name)
 
 
 def _handle_ftw_status_updated(db: Session, payload: Dict[str, Any]) -> None:
@@ -256,9 +240,7 @@ def handle_permit_event(event_type: str, envelope: Dict[str, Any]) -> None:
     payload = envelope.get("payload") or {}
     db = SessionLocal()
     try:
-        if event_type == "recruitment.candidate.hired":
-            _handle_candidate_hired(db, payload)
-        elif event_type == "ftw.status.updated":
+        if event_type == "ftw.status.updated":
             _handle_ftw_status_updated(db, payload)
     except Exception:
         db.rollback()
@@ -270,10 +252,31 @@ def handle_permit_event(event_type: str, envelope: Dict[str, Any]) -> None:
 def start_permit_event_subscriber(stop_event: threading.Event) -> threading.Thread:
     return start_event_subscriber(
         event_types=[
-            "recruitment.candidate.hired",
             "ftw.status.updated",
         ],
         handler=handle_permit_event,
         stop_event=stop_event,
         service_name="permit-card-app",
     )
+
+
+def handle_permit_hire(env: Dict[str, Any], db: Session) -> None:
+    """Stream consumer handler (mining-platform-events). The consumer commits with the inbox row."""
+    _handle_candidate_hired(db, env.get("data") or {})
+
+
+def start_permit_hire_consumer(stop_event: threading.Event) -> threading.Thread:
+    import os
+
+    consumer = StreamConsumer(
+        group="minepass",
+        consumer_name=f"minepass-{os.getpid()}",
+        session_factory=SessionLocal,
+        inbox_model=EventInbox,
+        handlers={"recruitment.candidate.hired": handle_permit_hire},
+        redis_url=os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0"),
+        stop_event=stop_event,
+    )
+    t = threading.Thread(target=consumer.run_forever, name="stream-minepass-hire", daemon=True)
+    t.start()
+    return t

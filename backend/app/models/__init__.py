@@ -17,3 +17,4 @@ __all__ = [
     "PermitUnit",
     "PermitCard",
 ]
+from app.models.events import EventInbox  # noqa: E402
